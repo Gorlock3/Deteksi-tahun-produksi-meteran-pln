@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+
+# Hindari mengunggah foto meteran (bisa memuat data pribadi pelanggan)
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.webp
