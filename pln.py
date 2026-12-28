@@ -6,6 +6,8 @@ import cv2
 import easyocr
 import re
 from pathlib import Path
+import openpyxl
+from openpyxl.styles import Font
 
 def cek_tahun_meteran(image_path, reader, tampilkan_teks=False):
     # 1. Perbesar gambar 2x biar teks "Produksi" yang kecil kebaca
@@ -56,16 +58,48 @@ def cek_banyak_gambar(folder_gambar):
     hasil_semua = []
     total = len(daftar_gambar)
     for i, path_gambar in enumerate(daftar_gambar, start=1):
+        id_pelanggan = path_gambar.stem
         tahun = cek_tahun_meteran(path_gambar, reader)
-        hasil_semua.append((path_gambar.name, tahun))
+        hasil_semua.append((id_pelanggan, tahun))
         print(f"[{i}/{total}] {path_gambar.name} -> {tahun}")
 
     return hasil_semua
+
+def simpan_ke_excel(hasil_semua, output_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Hasil Meteran"
+
+    headers = ["No", "ID Pelanggan", "Tahun Produksi"]
+    ws.append(headers)
+    for col in range(1, 4):
+        ws.cell(row=1, column=col).font = Font(bold=True)
+
+    for no, (id_pelanggan, tahun) in enumerate(hasil_semua, start=1):
+        ws.cell(row=no + 1, column=1, value=no)
+        # Simpan sebagai teks agar nol di depan / ID panjang tidak berubah di Excel
+        cell_id = ws.cell(row=no + 1, column=2, value=str(id_pelanggan))
+        cell_id.number_format = "@"
+        nilai_tahun = int(tahun) if tahun.isdigit() else tahun
+        ws.cell(row=no + 1, column=3, value=nilai_tahun)
+
+    ws.column_dimensions["A"].width = 6
+    ws.column_dimensions["B"].width = max(
+        16, max((len(str(id_pel)) for id_pel, _ in hasil_semua), default=0) + 4
+    )
+    ws.column_dimensions["C"].width = 18
+
+    wb.save(output_path)
 
 if __name__ == "__main__":
     folder = Path(__file__).resolve().parent
     hasil = cek_banyak_gambar(folder)
 
+    if hasil:
+        output_excel = folder / "hasil_meteran.xlsx"
+        simpan_ke_excel(hasil, output_excel)
+        print(f"\nHasil disimpan ke: {output_excel}")
+
     print("\n=== Ringkasan ===")
-    for nama_file, tahun in hasil:
-        print(f"{nama_file}: {tahun}")
+    for no, (id_pelanggan, tahun) in enumerate(hasil, start=1):
+        print(f"{no}. {id_pelanggan}: {tahun}")
