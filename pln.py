@@ -6,11 +6,23 @@ from datetime import datetime
 from pathlib import Path
 import re
 import cv2
-import easyocr
 import numpy as np
 import openpyxl
 from openpyxl.styles import Font
+import paddle.inference as paddle_inference
+from paddleocr import PaddleOCR
 from PIL import Image, ImageOps
+
+# Matikan IR optim di PaddlePaddle 3.x agar kompatibel dengan model PaddleOCR 2.x di CPU
+_orig_create_predictor = paddle_inference.create_predictor
+
+
+def _create_predictor_tanpa_ir_optim(config):
+    config.switch_ir_optim(False)
+    return _orig_create_predictor(config)
+
+
+paddle_inference.create_predictor = _create_predictor_tanpa_ir_optim
 
 
 def _baca_gambar(image_path):
@@ -31,55 +43,115 @@ def _tahun_valid(tahun_str):
     return 1980 <= tahun <= datetime.now().year
 
 
+def _normalisasi_tahun_2digit(dua_digit):
+    yy = int(dua_digit)
+    tahun_sekarang = datetime.now().year
+    abad_ini = 2000 + yy
+    if abad_ini <= tahun_sekarang:
+        return str(abad_ini)
+    tahun_lalu = 1900 + yy
+    if 1980 <= tahun_lalu <= tahun_sekarang:
+        return str(tahun_lalu)
+    return None
+
+
+def _saring_teks_overlay(hasil_ocr, tinggi_gambar):
+    """Buang teks watermark/overlay kamera (Nama, Idpel, Alamat, Lat/Lon, Tanggal) di bagian bawah foto."""
+    pola_label_overlay = re.compile(
+        r'(?i:\b(?:nama|idpel|alamat|lat\s*/?\s*lon|tanggal)\b)|\b(?:Nama|Idpel|Alamat|Tanggal)',
+    )
+    pola_tanggal_overlay = re.compile(
+        r'(?:19|20)\d{2}\s*[-.,/]\s*\d{1,2}\s*[-.,/]\s*\d{1,2}'
+    )
+
+    batas_y_overlay = None
+    for bbox, teks in hasil_ocr:
+        y_atas = min(p[1] for p in bbox)
+        y_tengah = sum(p[1] for p in bbox) / len(bbox)
+        if y_tengah >= tinggi_gambar * 0.6 and pola_label_overlay.search(teks):
+            if batas_y_overlay is None or y_atas < batas_y_overlay:
+                batas_y_overlay = y_atas
+
+    teks_bersih = []
+    for bbox, teks in hasil_ocr:
+        y_tengah = sum(p[1] for p in bbox) / len(bbox)
+        if batas_y_overlay is not None and y_tengah >= batas_y_overlay - 5:
+            continue
+        if pola_label_overlay.search(teks) or pola_tanggal_overlay.search(teks):
+            continue
+        teks_bersih.append(teks)
+
+    return " ".join(teks_bersih)
+
+
 def cek_tahun_meteran(image_path, reader, tampilkan_teks=False):
     img = _baca_gambar(image_path)
     if img is None:
         return "Gagal baca gambar"
 
-    # 1. Perbesar gambar kecil biar teks "Produksi" yang kecil kebaca, tanpa membesarkan gambar yang sudah besar
+    # 1. Perbesar gambar kecil agar teks pada stiker terbaca tanpa membesarkan gambar yang sudah besar
     tinggi, lebar = img.shape[:2]
     sisi_terpanjang = max(tinggi, lebar)
-    if sisi_terpanjang <= 1600:
+    if sisi_terpanjang <= 1000:
+        img = cv2.resize(img, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    elif sisi_terpanjang <= 1600:
         img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     elif sisi_terpanjang < 2500:
         skala = 2500 / sisi_terpanjang
         img = cv2.resize(img, None, fx=skala, fy=skala, interpolation=cv2.INTER_CUBIC)
 
-    # 2. Naikin kontras (bantu akalin pantulan penutup plastik meteran)
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    enhanced = clahe.apply(gray)
+    # 2. Jalankan PaddleOCR dan saring kotak teks overlay di bawah foto
+    hasil_raw = reader.ocr(img, cls=True)
+    hasil_ocr = [
+        (item[0], item[1][0])
+        for item in ((hasil_raw[0] if hasil_raw else None) or [])
+    ]
+    teks_full = _saring_teks_overlay(hasil_ocr, img.shape[0])
 
-    # 3. Jalankan OCR
-    hasil = reader.readtext(enhanced, detail=0)
-    teks_full = " ".join(hasil)
     if tampilkan_teks:
         print("Teks terbaca:\n", teks_full, "\n")
 
-    # 4. Prioritas: ambil tahun yang nempel sama kata 'Produksi' atau nama bulan
+    # 3. Prioritas: ambil tahun yang nempel sama kata 'Produksi' atau nama bulan
     bulan = (
         r'(?:jan(?:uari|uary)?|feb(?:ruari|ruary)?|mar(?:et|ch)?|apr(?:il)?|mei|may|'
         r'jun(?:i|e)?|jul(?:i|y)?|agu(?:stus)?|aug(?:ust)?|sep(?:tember|t)?|'
         r'okt(?:ober)?|oct(?:ober)?|nov(?:ember)?|des(?:ember)?|dec(?:ember)?)'
     )
-    pola_produksi = (
-        rf'\b(?:tahun\s*prod\w*|thn\.?\s*prod\w*|prod\w*\.?|{bulan})'
+    kata_prod = r'(?:tahun\s*produksi|thn\.?\s*produksi|produksi|prodi?\.?|pro[ads]\.?)'
+
+    pola_produksi_4 = (
+        rf'\b(?:{kata_prod}|{bulan})'
         rf'[\s:./-]*(?:(?:tahun|thn?\.?|{bulan}|\d{{1,2}})[\s:./-]*)?((?:19|20)\d{{2}})\b'
     )
-
-    for match in re.finditer(pola_produksi, teks_full, re.IGNORECASE):
+    for match in re.finditer(pola_produksi_4, teks_full, re.IGNORECASE):
         if _tahun_valid(match.group(1)):
             return match.group(1)
 
-    # 5. Fallback: buang kode standar/sertifikasi biar nggak ketukar sama tahun SPLN/ITP/SNI/IEC/LMK
-    pola_kode = r'\b(?:SPLN|ITP|SNI|IEC|LMK)\b(?:\s+IEC\b)?(?:\s*[:./-]?\s*[\w.-]+(?:\s*[:./-]\s*[\w.-]+)*)?'
+    # Format 2 digit tahun setelah kata produksi, misal "Produksi: 08-25" atau "Prodi08-25"
+    pola_produksi_2 = (
+        rf'\b{kata_prod}[\s:./-]*(?:\d{{1,2}}[\s./-]+)(\d{{2}})\b'
+    )
+    for match in re.finditer(pola_produksi_2, teks_full, re.IGNORECASE):
+        tahun_norm = _normalisasi_tahun_2digit(match.group(1))
+        if tahun_norm:
+            return tahun_norm
+
+    # 4. Fallback: buang kode standar/sertifikasi & tanggal lengkap biar nggak ketukar tahun SPLN/ITP/PKTN
+    pola_kode = (
+        r'(?:SPLN|PKTN|KTN|\b(?:SLN|ITP|SNI|IEC|JEC|LMK|TP))'
+        r'(?:\s+IEC\b)?(?:\s*[:./-]?\s*[\w.-]+(?:\s*[:./-]\s*[\w.-]+)*)?'
+    )
     teks_bersih = re.sub(pola_kode, '', teks_full, flags=re.IGNORECASE)
+    teks_bersih = re.sub(r'(?:\b\d+\s*[./-]?\s*)?00[56][\s.,:/-]*(?:19|20)\d{2}\w*', '', teks_bersih)
+    teks_bersih = re.sub(r'\b\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}\b', '', teks_bersih)
+
     kandidat = [
         t for t in re.findall(r'(?<![:/])\b((?:19|20)\d{2})\b', teks_bersih)
         if _tahun_valid(t)
     ]
 
     return max(kandidat) if kandidat else "-"
+
 
 def cek_banyak_gambar(folder_gambar):
     ekstensi = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
@@ -92,8 +164,15 @@ def cek_banyak_gambar(folder_gambar):
         print(f"Tidak ada file gambar di folder: {folder_gambar}")
         return []
 
-    # Muat model EasyOCR sekali saja supaya jauh lebih cepat
-    reader = easyocr.Reader(['id', 'en'])
+    # Muat model PaddleOCR sekali saja supaya jauh lebih cepat
+    reader = PaddleOCR(
+        use_angle_cls=True,
+        lang="en",
+        show_log=False,
+        enable_mkldnn=False,
+        det_limit_side_len=2500,
+        det_db_box_thresh=0.4,
+    )
 
     hasil_semua = []
     total = len(daftar_gambar)
@@ -104,6 +183,7 @@ def cek_banyak_gambar(folder_gambar):
         print(f"[{i}/{total}] {path_gambar.name} -> {tahun}")
 
     return hasil_semua
+
 
 def simpan_ke_excel(hasil_semua, output_path):
     wb = openpyxl.Workbook()
@@ -132,9 +212,11 @@ def simpan_ke_excel(hasil_semua, output_path):
 
     wb.save(output_path)
 
+
 if __name__ == "__main__":
     folder = Path(__file__).resolve().parent
-    hasil = cek_banyak_gambar(folder)
+    folder_gambar = folder / "data_pln" if (folder / "data_pln").is_dir() else folder
+    hasil = cek_banyak_gambar(folder_gambar)
 
     if hasil:
         output_excel = folder / "hasil_meteran.xlsx"
