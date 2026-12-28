@@ -2,19 +2,48 @@ import os
 import certifi
 os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
+from datetime import datetime
+from pathlib import Path
+import re
 import cv2
 import easyocr
-import re
-from pathlib import Path
+import numpy as np
 import openpyxl
 from openpyxl.styles import Font
+from PIL import Image, ImageOps
+
+
+def _baca_gambar(image_path):
+    """Baca gambar dengan aman untuk path non-ASCII dan perbaiki rotasi EXIF."""
+    try:
+        with Image.open(image_path) as pil_img:
+            pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
+            return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    except Exception:
+        data = np.fromfile(str(image_path), dtype=np.uint8)
+        if data.size == 0:
+            return None
+        return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+def _tahun_valid(tahun_str):
+    tahun = int(tahun_str)
+    return 1980 <= tahun <= datetime.now().year
+
 
 def cek_tahun_meteran(image_path, reader, tampilkan_teks=False):
-    # 1. Perbesar gambar 2x biar teks "Produksi" yang kecil kebaca
-    img = cv2.imread(str(image_path))
+    img = _baca_gambar(image_path)
     if img is None:
         return "Gagal baca gambar"
-    img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+
+    # 1. Perbesar gambar kecil biar teks "Produksi" yang kecil kebaca, tanpa membesarkan gambar yang sudah besar
+    tinggi, lebar = img.shape[:2]
+    sisi_terpanjang = max(tinggi, lebar)
+    if sisi_terpanjang <= 1600:
+        img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    elif sisi_terpanjang < 2500:
+        skala = 2500 / sisi_terpanjang
+        img = cv2.resize(img, None, fx=skala, fy=skala, interpolation=cv2.INTER_CUBIC)
 
     # 2. Naikin kontras (bantu akalin pantulan penutup plastik meteran)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -28,18 +57,29 @@ def cek_tahun_meteran(image_path, reader, tampilkan_teks=False):
         print("Teks terbaca:\n", teks_full, "\n")
 
     # 4. Prioritas: ambil tahun yang nempel sama kata 'Produksi' atau nama bulan
-    bulan = r'(?:jan\w*|feb\w*|mar\w*|apr\w*|mei|may|jun\w*|jul\w*|agu\w*|aug\w*|sep\w*|okt\w*|oct\w*|nov\w*|des\w*|dec\w*)'
-    pola_produksi = rf'(?:produksi|prod|{bulan})[\s:.-]*(?:{bulan})?[\s:.-]*((?:19|20)\d{{2}})'
-    
-    match = re.search(pola_produksi, teks_full, re.IGNORECASE)
-    if match:
-        return match.group(1)
+    bulan = (
+        r'(?:jan(?:uari|uary)?|feb(?:ruari|ruary)?|mar(?:et|ch)?|apr(?:il)?|mei|may|'
+        r'jun(?:i|e)?|jul(?:i|y)?|agu(?:stus)?|aug(?:ust)?|sep(?:tember|t)?|'
+        r'okt(?:ober)?|oct(?:ober)?|nov(?:ember)?|des(?:ember)?|dec(?:ember)?)'
+    )
+    pola_produksi = (
+        rf'\b(?:tahun\s*prod\w*|thn\.?\s*prod\w*|prod\w*\.?|{bulan})'
+        rf'[\s:./-]*(?:(?:tahun|thn?\.?|{bulan}|\d{{1,2}})[\s:./-]*)?((?:19|20)\d{{2}})\b'
+    )
 
-    # 5. Fallback: buang kode SPLN & ITP biar nggak ketukar sama tahun 2010/2019
-    teks_bersih = re.sub(r'(?:SPLN|ITP)\s*[:.]?\s*[\w./:-]+', '', teks_full, flags=re.IGNORECASE)
-    kandidat = re.findall(r'(?<![:/])\b((?:19|20)\d{2})\b', teks_bersih)
+    for match in re.finditer(pola_produksi, teks_full, re.IGNORECASE):
+        if _tahun_valid(match.group(1)):
+            return match.group(1)
 
-    return max(kandidat) if kandidat else "Nggak ketemu"
+    # 5. Fallback: buang kode standar/sertifikasi biar nggak ketukar sama tahun SPLN/ITP/SNI/IEC/LMK
+    pola_kode = r'\b(?:SPLN|ITP|SNI|IEC|LMK)\b(?:\s+IEC\b)?(?:\s*[:./-]?\s*[\w.-]+(?:\s*[:./-]\s*[\w.-]+)*)?'
+    teks_bersih = re.sub(pola_kode, '', teks_full, flags=re.IGNORECASE)
+    kandidat = [
+        t for t in re.findall(r'(?<![:/])\b((?:19|20)\d{2})\b', teks_bersih)
+        if _tahun_valid(t)
+    ]
+
+    return max(kandidat) if kandidat else "-"
 
 def cek_banyak_gambar(folder_gambar):
     ekstensi = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
