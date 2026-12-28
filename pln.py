@@ -80,8 +80,9 @@ def simpan_ke_excel(hasil_semua, output_path):
         # Simpan sebagai teks agar nol di depan / ID panjang tidak berubah di Excel
         cell_id = ws.cell(row=no + 1, column=2, value=str(id_pelanggan))
         cell_id.number_format = "@"
-        nilai_tahun = int(tahun) if tahun.isdigit() else tahun
-        ws.cell(row=no + 1, column=3, value=nilai_tahun)
+        # Simpan sebagai teks agar tahun tidak tampil dengan koma ribuan (mis. 2,020)
+        cell_tahun = ws.cell(row=no + 1, column=3, value=str(tahun))
+        cell_tahun.number_format = "@"
 
     ws.column_dimensions["A"].width = 6
     ws.column_dimensions["B"].width = max(
