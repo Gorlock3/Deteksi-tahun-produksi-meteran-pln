@@ -85,12 +85,18 @@ Buka terminal (PowerShell / CMD) di folder proyek, lalu pilih salah satu cara be
 
 ## 3. Cara Menjalankan di Kaggle (`pln_kaggle.ipynb`)
 
-1. Upload `202612.zip.001`–`.004` sekali sebagai **Kaggle Private Dataset** (bisa di-share ke teman agar tidak upload berulang).
+1. Upload `202612.zip.001`–`.004` sekali sebagai **Kaggle Private Dataset** (bisa di-share ke 4 teman lainnya agar tidak upload berulang).
 2. Import `pln_kaggle.ipynb` di Kaggle, lalu di panel kanan atur:
    - **Accelerator:** `GPU T4 x2`
    - **Internet:** `ON`
    - **Add Input:** tambahkan Dataset yang sudah di-upload.
-3. Atur `NAMA_KLOTER`, `MULAI_DARI`, dan `MAKS_FOTO` di **Bagian 4**, lalu jalankan langsung atau klik **Save & Run All** (berjalan di background hingga 12 jam per sesi, kuota 30 jam/minggu).
+3. Atur `NAMA_KLOTER`, `MULAI_DARI`, dan `MAKS_FOTO` di **Bagian 4** (contoh bagi **ber-5** untuk ~355.486 foto):
+   - Orang 1: `NAMA_KLOTER = "kloter_1"`, `MULAI_DARI = 0`, `MAKS_FOTO = 71100`
+   - Orang 2: `NAMA_KLOTER = "kloter_2"`, `MULAI_DARI = 71100`, `MAKS_FOTO = 71100`
+   - Orang 3: `NAMA_KLOTER = "kloter_3"`, `MULAI_DARI = 142200`, `MAKS_FOTO = 71100`
+   - Orang 4: `NAMA_KLOTER = "kloter_4"`, `MULAI_DARI = 213300`, `MAKS_FOTO = 71100`
+   - Orang 5: `NAMA_KLOTER = "kloter_5"`, `MULAI_DARI = 284400`, `MAKS_FOTO = None`
+   Lalu jalankan langsung atau klik **Save & Run All** (berjalan di background hingga 12 jam per sesi, kuota 30 jam/minggu).
 4. Hasil tersimpan di `/kaggle/working/hasil_meteran_<kloter>.xlsx` dan dapat digabung lewat **Bagian 6** menjadi `hasil_meteran_202612_GABUNGAN.xlsx`.
 
 ---
